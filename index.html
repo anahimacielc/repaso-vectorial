@@ -236,11 +236,25 @@ function home(){
   <form id="jf"><label for="jcode">Código de la sala</label><input id="jcode" maxlength="4" autocomplete="off" value="${esc(code||me.code||'')}" required>
   <label for="jname">Tu nombre y apellido</label><input id="jname" maxlength="30" autocomplete="name" value="${esc(me.name||'')}" required>
   <button class="big p" type="submit">Entrar a jugar</button></form>
-  ${code?'':'<button class="big" id="hostbtn">Soy la profe: abrir el tablero</button>'}
+  
   <p class="hint">Entras con el código que aparece en el tablero. No necesitas cuenta.</p>
+  ${code?'':'<p class="hint"><a href="?profe" style="color:inherit">Soy la profe</a></p>'}
  </div></div>`;
  $('jf').onsubmit=e=>{e.preventDefault();const c=$('jcode').value.trim().toUpperCase(),n=$('jname').value.trim();if(c.length<4||!n)return;const p={code:c,name:n,pid:(me.pid||('p'+rid(10)))};ls.set('rv-player',p);player(p);};
- const hb=$('hostbtn');if(hb)hb.onclick=()=>host();
+ 
+}
+
+/* ================= CLAVE DE PROFE ================= */
+const KEYH='b8ee2675b4424818207ae6c1977f7f1c8751c939dbabe1a8f1441cf184c6aec4';
+const sha=async t=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(t))),b=>b.toString(16).padStart(2,'0')).join('');
+function gate(){
+ if(ls.get('rv-key')===KEYH){host();return}
+ app.innerHTML=`<div class="home"><div class="card"><h1>Tablero de la profe</h1>
+  <form id="kf"><label for="kp">Clave</label><input id="kp" type="password" autocomplete="current-password" required><button class="big p" type="submit">Abrir el tablero</button><p class="hint" id="kerr" hidden>Esa clave no es correcta.</p></form>
+  <p class="hint"><a href="./" style="color:inherit">Soy alumno</a></p></div></div>`;
+ $('kf').onsubmit=async e=>{e.preventDefault();let v=$('kp').value.trim().replace(/\.$/,'');let h='';try{h=await sha(v)}catch(x){}
+  if(h===KEYH){ls.set('rv-key',KEYH);host()}else{$('kerr').hidden=false;$('kp').select()}};
+ $('kp').focus();
 }
 
 /* ================= PROFE ================= */
@@ -483,7 +497,7 @@ function player(me){
  render();connect();
 }
 
-if(params.has('profe'))host();else home();
+if(params.has('profe'))gate();else home();
 }
 </script>
 </body>
