@@ -138,7 +138,7 @@ nav{display:flex;gap:6px;flex-wrap:wrap}
 <body>
 <div id="app"><div class="home"><div class="card"><h1>Repaso de Diseño Vectorial</h1><p>Cargando…</p></div></div></div>
 
-<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
 <script>
 {
 const COL=['#F15C54','#FFC94D','#4C86F7','#2EC4B6','#F3A6C8','#A3D65C'];
@@ -227,21 +227,29 @@ const base=location.origin+location.pathname;
 const norm=s=>String(s||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9*% ]+/g,' ').replace(/\s+/g,' ').trim();
 const looksRight=(txt,key)=>{if(!key)return false;const t=' '+norm(txt)+' ';return key.split(';').every(g=>{try{return new RegExp(g).test(t)}catch(e){return false}})};
 
+/* ================= CONEXIÓN (MQTT por dos servidores públicos) ================= */
+const BROKERS=['wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mqtt'];
+const TOP=()=>'repaso-vectorial-unir/v3/aula-unica';
+function net(subs,onMsg,onChange){
+ const cs=[];
+ if(window.mqtt)for(const u of BROKERS){let c;try{c=mqtt.connect(u,{clientId:'rv_'+rid(12),clean:true,connectTimeout:10000,reconnectPeriod:3000,keepalive:30})}catch(e){continue}
+  c.on('connect',()=>{c.subscribe(subs,{qos:0});onChange&&onChange()});c.on('close',()=>onChange&&onChange());c.on('error',()=>{});
+  c.on('message',(t,m)=>{let d;try{d=JSON.parse(m.toString())}catch(e){return}if(d&&typeof d==='object')onMsg(t,d)});cs.push(c)}
+ return {pub(t,o,retain){const s=JSON.stringify(o);for(const c of cs)if(c.connected){try{c.publish(t,s,{qos:0,retain:!!retain})}catch(e){}}},ok:()=>cs.some(c=>c.connected),end(){for(const c of cs){try{c.end(true)}catch(e){}}}};
+}
+
 /* ================= INICIO ================= */
 function home(){
- const code=(params.get('sala')||'').toUpperCase();
  const me=ls.get('rv-player')||{};
  app.innerHTML=`<div class="home"><div class="card">
   <h1>Repaso de Diseño Vectorial</h1>
-  <form id="jf"><label for="jcode">Código de la sala</label><input id="jcode" maxlength="4" autocomplete="off" value="${esc(code||me.code||'')}" required>
-  <label for="jname">Tu nombre y apellido</label><input id="jname" maxlength="30" autocomplete="name" value="${esc(me.name||'')}" required>
+  <form id="jf"><label for="jname">Escribe tu nombre</label><input id="jname" maxlength="30" autocomplete="name" value="${esc(me.name||'')}" required>
   <button class="big p" type="submit">Entrar a jugar</button></form>
-  
-  <p class="hint">Entras con el código que aparece en el tablero. No necesitas cuenta.</p>
-  ${code?'':'<p class="hint"><a href="?profe" style="color:inherit">Soy la profe</a></p>'}
+  <p class="hint">No necesitas cuenta ni código.</p>
+  <p class="hint"><a href="?profe" style="color:inherit">Soy la profe</a></p>
  </div></div>`;
- $('jf').onsubmit=e=>{e.preventDefault();const c=$('jcode').value.trim().toUpperCase(),n=$('jname').value.trim();if(c.length<4||!n)return;const p={code:c,name:n,pid:(me.pid||('p'+rid(10)))};ls.set('rv-player',p);player(p);};
- 
+ $('jf').onsubmit=e=>{e.preventDefault();const n=$('jname').value.trim();if(!n)return;const p={name:n,pid:(me.pid||('p'+rid(10)))};ls.set('rv-player',p);player(p);};
+ $('jname').focus();
 }
 
 /* ================= CLAVE DE PROFE ================= */
@@ -259,9 +267,9 @@ function gate(){
 
 /* ================= PROFE ================= */
 function host(){
- const fresh=()=>({code:rid(4),teams:[0,1,2,3].map(i=>({n:'Equipo '+(i+1),s:0})),players:{},done:{},view:'lobby',log:[],start:null,fin:{show:0,w:{},r:{}},q:null,secs:30,order:makeOrder(),ov:2,formed:false});
- let S=ls.get('rv-host');if(!S||!S.teams||!S.code)S=fresh();if(!S.secs)S.secs=30;if(!S.order||S.ov!==2){S.order=makeOrder();S.ov=2}if(S.formed===undefined)S.formed=Object.values(S.players).some(p=>p.team!=null);
- const conns=new Map();let peer=null,confirmReset=false,netOk=false,tickT=null;
+ const fresh=()=>({code:rid(4),teams:[0,1,2,3].map(i=>({n:'Equipo '+(i+1),s:0})),players:{},done:{},view:'lobby',log:[],start:null,fin:{show:0,w:{},r:{}},q:null,secs:30,order:makeOrder(),ov:2,formed:false,gid:rid(6),kicked:[]});
+ let S=ls.get('rv-host');if(!S||!S.teams||!S.code)S=fresh();if(!S.secs)S.secs=30;if(!S.order||S.ov!==2){S.order=makeOrder();S.ov=2}if(!S.gid)S.gid=rid(6);if(!S.kicked)S.kicked=[];if(S.formed===undefined)S.formed=Object.values(S.players).some(p=>p.team!=null);
+ let N=null,confirmReset=false,seqN=0;const online=()=>Object.values(S.players).filter(p=>Date.now()-(p.seen||0)<50000).length;
  const save=()=>ls.set('rv-host',S);
  const teamOf=pid=>S.players[pid]?.team;
  const counts=()=>{const c=S.teams.map(()=>0);for(const p of Object.values(S.players))if(p.team!=null&&p.team<c.length)c[p.team]++;return c};
@@ -277,33 +285,25 @@ function host(){
   return {t:'state',teams:S.teams.map((t,i)=>({n:t.n,s:t.s,c:COL[i%COL.length]})),players:Object.fromEntries(Object.entries(S.players).map(([k,p])=>[k,{name:p.name,team:p.team,pts:p.pts||0}])),view:S.view,q:pq,fin:S.view==='final'?{show:S.fin.show,q:S.fin.show>=1?FINAL.q:null,a:S.fin.show>=2?FINAL.a:null}:null};
  }
  let bt=null;
- function broadcast(){clearTimeout(bt);bt=setTimeout(()=>{const m=pub();for(const c of conns.values()){try{if(c.open)c.send(m)}catch(e){}}},60)}
+ function broadcast(){clearTimeout(bt);bt=setTimeout(()=>{if(!N)return;N.pub(TOP()+'/state',Object.assign(pub(),{seq:Date.now()*1000+(++seqN%1000),gid:S.gid,kicked:S.kicked}),true)},80)}
+ setInterval(()=>broadcast(),15000);
  function changed(){save();render();broadcast();}
 
- function startPeer(){
-  if(!window.Peer){netOk=false;render();return}
-  peer=new Peer(PREFIX+S.code,{debug:0});
-  peer.on('open',()=>{netOk=true;render()});
-  peer.on('connection',c=>{
-   c.on('data',d=>onMsg(c,d));
-   c.on('close',()=>{for(const [pid,cc] of conns)if(cc===c){conns.delete(pid);if(S.players[pid])S.players[pid].on=false;if(S.view==='lobby')render()}});
-  });
-  peer.on('disconnected',()=>{netOk=false;render();setTimeout(()=>{try{peer.reconnect()}catch(e){}},2000)});
-  peer.on('error',e=>{if(['unavailable-id','network','server-error','socket-error','socket-closed'].includes(e.type)){netOk=false;render();setTimeout(()=>{try{peer.destroy()}catch(x){};startPeer()},4000)}});
+ function startNet(){
+  N=net([TOP()+'/in'],(t,d)=>onMsg(d),()=>{render();broadcast()});
  }
- function onMsg(c,d){
+ function onMsg(d){
   if(!d||typeof d!=='object')return;
   const pid=String(d.pid||'');if(!/^p[A-Z]{10}$/.test(pid))return;
   if(d.type==='hello'){
    const name=String(d.name||'').trim().slice(0,30)||'Sin nombre';
-   const old=conns.get(pid);if(old&&old!==c){try{old.close()}catch(e){}}
-   conns.set(pid,c);
+   if(S.kicked.includes(pid)||d.gid&&d.gid!==S.gid&&d.gid!=='?')return;
+   const isNew=!S.players[pid];
    if(!S.players[pid])S.players[pid]={name,team:assign(),on:true,pts:0};else{S.players[pid].name=name;S.players[pid].on=true}
-   save();if(S.view==='lobby'||S.q)render();
-   try{c.send(Object.assign(pub(),{mine:S.q?(S.q.answers.find(a=>a.pid===pid)||{}).text||null:null}))}catch(e){}
-   broadcast();
+   S.players[pid].seen=Date.now();save();
+   if(isNew){if(S.view==='lobby'||S.q)render();broadcast()}
   }else if(d.type==='answer'){
-   if(conns.get(pid)!==c)return;
+   if(!S.players[pid])return;S.players[pid].seen=Date.now();
    const q=S.q;if(!q||q.phase!=='open'||Date.now()>q.deadline+800)return;
    if(String(d.q)!==q.k)return;
    const tm=teamOf(pid);if(tm==null)return;
@@ -347,7 +347,7 @@ function host(){
 
  function render(){
   const nav=[['lobby','Equipos'],[0,'Ronda 1'],[1,'Ronda 2'],['final','Final']].map(([v,n])=>`<button data-v="${v}" aria-pressed="${S.view==v}">${n}</button>`).join('');
-  const link=base+'?sala='+S.code;
+  const link=base;
   const c=counts();
   const top=Object.entries(S.players).filter(([,p])=>(p.pts||0)>0).sort((a,b)=>(b[1].pts||0)-(a[1].pts||0)).slice(0,5);
   const topHTML=top.length?`<div class="howto"><b>Mejores alumnos</b><ol>${top.map(([,p])=>`<li>${esc(p.name)} · ${esc(S.teams[p.team]?.n)} · ${p.pts} pts</li>`).join('')}</ol></div>`:'';
@@ -373,14 +373,14 @@ function host(){
    ${f.show>=1?`<div class="q">${FINAL.q}</div>`:'<button id="fq" style="align-self:flex-start;background:var(--yel);color:#1E1E2C">Mostrar la pregunta final</button>'}
    ${f.show>=2?`<div class="a">${FINAL.a}</div>`:(f.show==1?'<button id="fa" style="align-self:flex-start">Mostrar respuesta</button>':'')}</section>${topHTML}`;
   }
-  const online=[...conns.values()].filter(x=>x.open).length;
+  const onl=online(),netOk=N&&N.ok();
   app.innerHTML=`<div class="wrap"><header><h1>Repaso de Diseño Vectorial</h1>
-   <div class="join"><span>Entra en<br>${esc(base.replace(/^https?:\/\//,''))}</span><span>Código</span><b>${esc(S.code)}</b></div>
+   <div class="join"><span>Los alumnos entran en</span><b style="font-size:clamp(16px,1.8vw,22px);letter-spacing:0">${esc(base.replace(/^https?:\/\//,''))}</b></div>
    <nav>${nav}</nav><div class="clock" id="clock">0:00 / 60:00</div></header>
-   ${netOk?`<p class="hint">Sala abierta · ${online} conectados</p>`:'<p class="conf">Abriendo la sala… Si no conecta en unos segundos, revisa tu internet. El tablero funciona igual y pueden contestar por el chat de Zoom.</p>'}
+   ${netOk?`<p class="hint">Sala abierta · ${onl} conectados</p>`:'<p class="conf">Abriendo la sala… Si no conecta en unos segundos, revisa tu internet. El tablero funciona igual y pueden contestar por el chat de Zoom.</p>'}
    <main style="display:flex;flex-direction:column;flex:1;gap:14px">${main}</main>
    <section class="teams">${S.teams.map((t,i)=>`<div class="team" style="--tc:${COL[i%COL.length]}"><input data-tn="${i}" id="tn${i}" value="${esc(t.n)}" aria-label="Nombre del equipo"><span class="pts ${t.s<0?'neg':''}">${t.s}</span><div class="adj"><button data-adj="${i}" data-d="-100" aria-label="Restar 100">−</button><button data-adj="${i}" data-d="100" aria-label="Sumar 100">+</button></div><small>${c[i]} alumnos</small></div>`).join('')}</section>
-   <div class="tools"><button id="undo" ${S.log.length?'':'disabled'}>Deshacer último punto</button><span class="sp"></span>${confirmReset?'<span class="conf">¿Borrar puntos, tablero y alumnos? Se crea una sala con código nuevo. <button id="yes">Sí, empezar de nuevo</button><button id="no">Cancelar</button></span>':'<button id="reset">Nuevo juego</button>'}</div>
+   <div class="tools"><button id="undo" ${S.log.length?'':'disabled'}>Deshacer último punto</button><span class="sp"></span>${confirmReset?'<span class="conf">¿Borrar puntos, preguntas y equipos? El enlace sigue igual y los alumnos que estén dentro vuelven a la lista. <button id="yes">Sí, empezar de nuevo</button><button id="no">Cancelar</button></span>':'<button id="reset">Nuevo juego</button>'}</div>
    </div>${S.q?ovHTML():''}`;
   loop();
  }
@@ -409,7 +409,7 @@ function host(){
   else if(b.dataset.k){openQ(b.dataset.k)}
   else if(b.dataset.adj!=null){score(+b.dataset.adj,+b.dataset.d,null);changed()}
   else if(b.dataset.mv){const p=S.players[b.dataset.mv];if(p){p.team=(p.team+1)%S.teams.length;changed()}}
-  else if(b.dataset.rm){const id=b.dataset.rm;delete S.players[id];const cc=conns.get(id);if(cc){try{cc.send({t:'kicked'})}catch(x){};conns.delete(id)}changed()}
+  else if(b.dataset.rm){const id=b.dataset.rm;delete S.players[id];if(!S.kicked.includes(id))S.kicked.push(id);changed()}
   else if(b.dataset.win!=null){win(+b.dataset.win)}
   else if(b.dataset.wrong!=null){wrong(+b.dataset.wrong)}
   else if(b.id==='shuf'){reshuffle();changed()}
@@ -417,7 +417,7 @@ function host(){
   else if(b.id==='undo'){const l=S.log.pop();if(l){S.teams[l.i].s-=l.d;if(l.pid&&S.players[l.pid])S.players[l.pid].pts-=l.d;if(l.k==='fin')delete S.fin.r[l.i];if(S.q&&l.k===S.q.k&&l.pid===S.q.winner){S.q.winner=null;S.q.ans=false;for(const i in S.q.judged)if(S.q.judged[i]===true)delete S.q.judged[i]}}changed()}
   else if(b.id==='reset'){confirmReset=true;render()}
   else if(b.id==='no'){confirmReset=false;render()}
-  else if(b.id==='yes'){confirmReset=false;const names=S.teams.map(t=>t.n),secs=S.secs;for(const cc of conns.values()){try{cc.send({t:'kicked'})}catch(x){}}conns.clear();try{peer&&peer.destroy()}catch(x){};S=fresh();S.teams=names.map(n=>({n,s:0}));S.secs=secs;save();render();startPeer()}
+  else if(b.id==='yes'){confirmReset=false;const names=S.teams.map(t=>t.n),secs=S.secs,code=S.code;S=fresh();S.code=code;S.teams=names.map(n=>({n,s:0}));S.secs=secs;changed()}
   else if(b.id==='close'){closeQ()}
   else if(b.id==='openA'&&q){startAnswers()}
   else if(b.id==='endA'){endAnswers()}
@@ -432,32 +432,34 @@ function host(){
  app.oninput=e=>{const t=e.target;if(t.dataset.tn!=null){S.teams[+t.dataset.tn].n=t.value;save();clearTimeout(nameT);nameT=setTimeout(broadcast,500)}else if(/^w\d+$/.test(t.id)){S.fin.w[+t.id.slice(1)]=t.value===''?undefined:+t.value;save()}};
  document.onkeydown=e=>{if(!S.q||/INPUT|SELECT/.test(e.target.tagName))return;if(e.key==='Escape')closeQ();};
  history.replaceState(null,'',base+'?profe');
- render();startPeer();
+ render();startNet();
+ setInterval(()=>{if(S.view==='lobby'&&!S.q&&!/INPUT|SELECT/.test(document.activeElement?.tagName||''))render()},5000);
 }
 
 /* ================= ALUMNO ================= */
 function player(me){
- let peer=null,conn=null,st=null,status='Conectando con el tablero…',kicked=false,deadline=0,sent={},draft='';
- history.replaceState(null,'',base+'?sala='+me.code);
+ let N=null,st=null,status='Conectando con el tablero…',kicked=false,deadline=0,sent={},draft='',lastSeq=0,gid=null,lastHello=0;
+ history.replaceState(null,'',base);
+ const hello=()=>{lastHello=Date.now();N&&N.pub(TOP()+'/in',{type:'hello',pid:me.pid,name:me.name,gid:gid||'?'})};
  function connect(){
-  if(!window.Peer){status='No se pudo cargar la conexión. Contesta por el chat de Zoom.';render();return}
-  peer=new Peer({debug:0});
-  peer.on('open',()=>{
-   conn=peer.connect(PREFIX+me.code,{reliable:true});
-   const to=setTimeout(()=>{if(!st){status='No encuentro la sala '+me.code+'. Revisa el código o espera a que la profe abra el tablero.';render();retry()}},9000);
-   conn.on('open',()=>{clearTimeout(to);conn.send({type:'hello',pid:me.pid,name:me.name})});
-   conn.on('data',d=>{if(!d)return;if(d.t==='kicked'){kicked=true;st=null;status='La profe te quitó de la sala o empezó un juego nuevo. Pide el código nuevo.';render();return}
-    if(d.t==='state'){const prev=st;st=d;status='';if(d.mine&&d.q)sent[d.q.id]=d.mine;if(d.q&&d.q.phase==='open')deadline=Date.now()+d.q.left;
-     const same=prev&&prev.q&&d.q&&prev.q.id===d.q.id&&prev.q.phase===d.q.phase&&prev.q.winner===d.q.winner&&prev.view===d.view;
-     if(same){updateLive()}else render()}});
-   conn.on('close',()=>{if(kicked)return;status='Se perdió la conexión. Reconectando…';st=null;render();retry()});
-   conn.on('error',()=>{});
-  });
-  peer.on('error',e=>{if(kicked)return;status=e.type==='peer-unavailable'?'No encuentro la sala '+me.code+'. Revisa el código o espera a que la profe abra el tablero.':'Problema de conexión. Reintentando…';render();retry()});
+  if(!window.mqtt){status='No se pudo cargar la conexión. Recarga la página o contesta por el chat de Zoom.';render();return}
+  N=net([TOP()+'/state'],(t,d)=>onState(d),()=>{if(N.ok())hello();else{status='Reconectando…';render()}});
+  setTimeout(()=>{if(!st){status='Todavía no está abierto el juego. Espera a que la profe abra el tablero; te conectas solo.';render()}},10000);
+  setInterval(()=>{if(!kicked&&N&&N.ok())hello()},20000);
  }
- let rt=null;function retry(){if(rt||kicked)return;rt=setTimeout(()=>{rt=null;try{peer&&peer.destroy()}catch(e){};connect()},4000)}
- function sendChoice(ch){if(!st||!st.q||!st.q.opts||!conn||!conn.open)return;conn.send({type:'answer',pid:me.pid,q:st.q.id,choice:ch});sent[st.q.id]=(st.q.opts.length>2?'ABCD'[ch]+') ':'')+st.q.opts[ch];render()}
- function send(){const i=$('ans');if(!i||!st||!st.q)return;const t=i.value.trim();if(!t||!conn||!conn.open)return;conn.send({type:'answer',pid:me.pid,q:st.q.id,text:t});sent[st.q.id]=t;draft='';render()}
+ function onState(d){
+  if(kicked&&d.gid===gid)return;
+  if(d.gid!==gid){gid=d.gid;sent={};lastSeq=0;kicked=false;}
+  if(typeof d.seq!=='number'||d.seq<=lastSeq)return;lastSeq=d.seq;
+  if(Array.isArray(d.kicked)&&d.kicked.includes(me.pid)){kicked=true;st=null;status='La profe te quitó de la sala.';render();return}
+  const prev=st;st=d;status='';
+  if(!d.players||!d.players[me.pid]){if(Date.now()-lastHello>3000)hello()}
+  if(d.q&&d.q.phase==='open'&&!(prev&&prev.q&&prev.q.id===d.q.id&&prev.q.phase==='open'))deadline=Date.now()+d.q.left;
+  const same=prev&&prev.q&&d.q&&prev.q.id===d.q.id&&prev.q.phase===d.q.phase&&prev.q.winner===d.q.winner&&prev.view===d.view&&prev.players?.[me.pid]?.team===d.players?.[me.pid]?.team;
+  if(same)updateLive();else render();
+ }
+ function sendChoice(ch){if(!st||!st.q||!st.q.opts||!N||!N.ok())return;N.pub(TOP()+'/in',{type:'answer',pid:me.pid,q:st.q.id,choice:ch});sent[st.q.id]=(st.q.opts.length>2?'ABCD'[ch]+') ':'')+st.q.opts[ch];render()}
+ function send(){const i=$('ans');if(!i||!st||!st.q)return;const t=i.value.trim();if(!t||!N||!N.ok())return;N.pub(TOP()+'/in',{type:'answer',pid:me.pid,q:st.q.id,text:t});sent[st.q.id]=t;draft='';render()}
  function updateLive(){
   const sc=$('score');if(sc&&st)sc.innerHTML=st.teams.map(t=>`<span style="--c:${esc(t.c)}">${esc(t.n)}: ${esc(t.s)}</span>`).join('');
   const c=$('pcount');if(c&&st.q)c.textContent=st.q.count;
@@ -468,7 +470,7 @@ function player(me){
   const ae=document.activeElement;if(ae&&ae.id==='ans')draft=ae.value;
   const top=`<div class="ptop"><span>${esc(me.name)}</span><button id="leave">Salir</button></div>`;
   if(!st||!st.players||!st.players[me.pid]){
-   app.innerHTML=`<div class="pl" style="--tc:var(--panel);color:var(--ink)">${top}<div class="pmain"><p class="msg">${esc(status||'Esperando a que la profe te agregue…')}</p><p class="hint">Sala ${esc(me.code)}</p></div></div>`;
+   app.innerHTML=`<div class="pl" style="--tc:var(--panel);color:var(--ink)">${top}<div class="pmain"><p class="msg">${esc(status||'Esperando a que la profe te agregue…')}</p><p class="hint">No cierres esta página.</p></div></div>`;
    bind();return;
   }
   const mine=st.players[me.pid],team=mine.team!=null&&st.teams[mine.team]||{n:'Sin equipo todavía',c:'#D9D6E3'};
@@ -500,7 +502,7 @@ function player(me){
   updateLive();bind();updSecs();
   const i=$('ans');if(i){i.focus();i.setSelectionRange(i.value.length,i.value.length)}
  }
- function bind(){app.querySelectorAll('[data-ch]').forEach(b=>b.onclick=()=>sendChoice(+b.dataset.ch));const f=$('af');if(f)f.onsubmit=e=>{e.preventDefault();send()};const l=$('leave');if(l)l.onclick=()=>{kicked=true;try{peer&&peer.destroy()}catch(e){};home()}}
+ function bind(){app.querySelectorAll('[data-ch]').forEach(b=>b.onclick=()=>sendChoice(+b.dataset.ch));const f=$('af');if(f)f.onsubmit=e=>{e.preventDefault();send()};const l=$('leave');if(l)l.onclick=()=>{kicked=true;try{N&&N.end()}catch(e){};history.replaceState(null,'',base);location.reload()}}
  render();connect();
 }
 
