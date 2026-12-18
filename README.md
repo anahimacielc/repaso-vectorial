@@ -1,7 +1,11 @@
 # Repaso de Diseño Vectorial
 
-Juego de repaso por equipos para la materia Aproximación al Diseño Vectorial (UNIR).
+Tablero de práctica individual para la materia «Aproximación al Diseño Vectorial» (UNIR).
 
-- La profe abre la página y pulsa «Soy la profe: abrir el tablero».
-- Los alumnos entran al mismo enlace y solo escriben su nombre.
-- La conexión pasa por dos servidores MQTT públicos (EMQX y HiveMQ); no hace falta servidor propio ni cuentas.
+- Diez temas en dos rondas, 267 preguntas de opción múltiple y de verdadero o falso.
+- Cada juego revuelve preguntas nuevas y cambia el orden de las opciones.
+- Al contestar se ve la respuesta correcta con una explicación breve.
+- «Repasar mis errores» junta las preguntas falladas con su explicación.
+- El avance se guarda en el navegador de cada alumno.
+
+Enlace: https://anahimacielc.github.io/repaso-vectorial/
